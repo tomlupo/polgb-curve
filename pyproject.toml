@@ -1,0 +1,33 @@
+[project]
+name = "polgb-curve"
+version = "0.1.0"
+description = "Polish government bond yield curve: BondSpot fixing fetchers and a price-fitted Nelson-Siegel-Svensson engine"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.26", "scipy>=1.11", "pandas>=2.0", "lxml>=5.0", "python-dateutil>=2.8"]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0", "ruff>=0.9"]
+
+[project.scripts]
+polgb-curve = "polgb_curve.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/polgb_curve"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["network: hits BondSpot or OpenFIGI"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP", "B"]
+ignore = ["E501"]
