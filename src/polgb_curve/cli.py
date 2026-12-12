@@ -1,10 +1,11 @@
-"""polgb-curve fetch | reference | build | daily"""
+"""polgb-curve fetch | reference | build | daily | compare"""
 import argparse
 from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
 
+from . import yieldcartography
 from .bondspot import FIRST_DAY, load_panel, sync
 from .engine import build_curves
 from .reference import NOMINAL, build_reference
@@ -53,6 +54,9 @@ def main(argv=None):
     b.add_argument('--start', type=_date)
     b.add_argument('--end', type=_date)
     sub.add_parser('daily', help='fetch the last 10 days, refit them and merge into curves.csv')
+    c = sub.add_parser('compare', help='compare curves.csv with YieldCartography (personal/academic use only)')
+    c.add_argument('--offline', action='store_true', help='use the cached YieldCartography JSON')
+    c.add_argument('--model', default='NSS', choices=['NSS', 'NS'])
     a = p.parse_args(argv)
 
     if a.cmd == 'fetch':
@@ -72,6 +76,16 @@ def main(argv=None):
         _write_curves(a.data, curves, resid, flags, merge=True)
         ok = curves[(curves.model == 'NSS') & (curves.status == 'ok')]
         print(ok[['date', 'n_bonds', 'rmse_bp', 'par_2y', 'par_5y', 'par_10y']].tail(5).round(3).to_string(index=False))
+    elif a.cmd == 'compare':
+        if not a.offline:
+            yieldcartography.fetch(a.data)
+        curves = pd.read_csv(a.data / 'curves' / 'curves.csv')
+        daily_df, summary = yieldcartography.compare(curves, yieldcartography.load(a.data), a.model)
+        out = a.data / 'compare'
+        out.mkdir(parents=True, exist_ok=True)
+        daily_df.to_csv(out / 'yieldcartography_daily.csv', index=False, float_format='%.6f')
+        summary.round(4).to_csv(out / 'yieldcartography_summary.csv', index=False)
+        print(summary.round(3).to_string(index=False))
 
 
 if __name__ == '__main__':
