@@ -44,6 +44,7 @@ polgb-curve fetch                 # full history, about 5,700 pages at 1 req/s; 
 polgb-curve reference             # OpenFIGI + inference check -> polgb-data/reference.csv
 polgb-curve build                 # -> polgb-data/curves/{curves,residuals,flags}.csv
 polgb-curve daily                 # refetch the last 10 days, refit, merge into curves.csv
+polgb-curve compare               # optional: check against YieldCartography (see below)
 ```
 
 All files go under `--data` (default `./polgb-data`). From Python:
@@ -61,6 +62,16 @@ curves, residuals, flags = build_curves(panel, build_reference(panel, data))
 
 `date, model (NSS|NS), n_bonds, max_maturity, status, rmse_bp, long_rmse_bp,
 zero_{1,2,3,5,7,10}y, par_{1,2,3,5,7,10}y, beta0..beta3` — rates in percent.
+
+## Cross-check: YieldCartography
+
+`polgb-curve compare` downloads [YieldCartography](https://yieldcartography.com)'s daily Polish
+zero curve (1, 2, 5, 10Y, NSS estimates from the public JSON its curves page loads) and writes
+`compare/yieldcartography_{daily,summary}.csv`: per tenor, the level gap and how closely the
+daily changes agree. The two curves use different bonds, weights and compounding, so levels
+differ by design; agreement of daily changes is the test. YieldCartography's data is for
+**personal and academic use**: it is never an input to the curve here, and nothing it serves
+should be redistributed. `--offline` reuses the cached copy.
 
 ## Limits
 
