@@ -91,6 +91,11 @@ zero_{1,2,3,5,7,10}y, par_{1,2,3,5,7,10}y, beta0..beta3` — rates in percent.
   total-return replica of each from fixing prices, and month-end key-rate durations (triangular
   zero-curve bumps at 1/2/3/5/7/10y that sum to the parallel duration). A fund's estimated
   KRDs read against its benchmark's give its active curve position.
+- **Floater margins** (`polgb_curve.floaters`): the discount margin of every WZ (WIBOR 6M) and
+  NZ (WIRON) floater on the fixing page, priced off the day's fitted curve with the running
+  coupon set at the period start (WZ) or on the day (NZ, in arrears), and `dm_index`, a chained
+  level of their mean margin that a bond entering or leaving does not move. A fund's beta to its
+  weekly change is its floater spread duration, which a rate factor cannot see.
 
 These follow methods published openly by YieldCartography's author (liquidity-weighted
 NSS, ACM/BRW, total-return decomposition); this is an independent implementation on this
