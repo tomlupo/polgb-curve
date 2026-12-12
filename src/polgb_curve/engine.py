@@ -2,9 +2,12 @@
 
 Each day, every coupon and principal of the eligible bonds is discounted with one curve,
 and the curve coefficients are chosen to match dirty prices (clean fixing + accrued),
-weighted by the bid-ask width. Decay constants are fixed, so day-to-day changes come
-from prices, not from the optimiser switching between shapes. Rates are decimal,
-continuously compounded, ACT/365F from settlement.
+weighted by the bid-ask width (the liquidity weighting the fixing pages allow). Decay
+constants are fixed, so day-to-day changes come from prices, not from the optimiser
+switching between shapes. Optionally the short end is anchored: the instantaneous short
+rate (beta0 + beta1) is pulled toward the NBP reference rate as one soft pseudo-observation,
+so the sub-1y segment, where few bonds trade, follows policy rather than extrapolation.
+Rates are decimal, continuously compounded, ACT/365F from settlement.
 """
 from dataclasses import dataclass
 from datetime import date
@@ -18,6 +21,9 @@ from .reference import NOMINAL, price_from_ytm, regular_accrued, schedule
 
 MODELS = {'NSS': (1.0, 4.0), 'NS': (2.0,)}
 TENORS = (1, 2, 3, 5, 7, 10)
+SHORT = {'3m': 0.25, '6m': 0.5}
+#: An anchor miss of this many bp weighs like a one-half-spread price miss.
+ANCHOR_BP = 25.0
 
 
 @dataclass
@@ -139,7 +145,8 @@ class Curve:
         return float(bond.amounts @ self.discount(bond.times))
 
 
-def fit_curve(bonds, taus=MODELS['NSS'], robust=True) -> Curve:
+def fit_curve(bonds, taus=MODELS['NSS'], robust=True, anchor: float | None = None) -> Curve:
+    """Fit betas to dirty prices. ``anchor``: the short rate (decimal) to pull beta0 + beta1 toward."""
     if len(taus) not in (1, 2) or min(taus) <= 0:
         raise ValueError('Need one or two positive decay constants')
     n = 2 + len(taus)
@@ -152,7 +159,10 @@ def fit_curve(bonds, taus=MODELS['NSS'], robust=True) -> Curve:
 
     def errors(beta):
         pv = amounts * np.exp(-times * (basis @ beta))
-        return (np.bincount(idx, weights=pv, minlength=len(bonds)) - target) / scale
+        e = (np.bincount(idx, weights=pv, minlength=len(bonds)) - target) / scale
+        if anchor is not None and np.isfinite(anchor):
+            e = np.append(e, (beta[0] + beta[1] - anchor) / (ANCHOR_BP / 1e4))
+        return e
 
     starts = [np.array([.06, -.03, 0, 0][:n]), np.full(n, .01)]
     fits = [least_squares(errors, x, bounds=(-.3, .3), loss='soft_l1' if robust else 'linear',
@@ -177,8 +187,12 @@ def residuals(bonds, curve: Curve) -> pd.DataFrame:
                               inside_quote=b.bid <= curve.dirty(b) - b.accrued <= b.ask) for b in bonds])
 
 
-def fit_day(trade: date, rows: pd.DataFrame, reference: pd.DataFrame, models=MODELS, min_bonds: int = 8):
-    """Fit all models for one date. Returns (curve rows, per-bond residuals, flags)."""
+def fit_day(trade: date, rows: pd.DataFrame, reference: pd.DataFrame, models=MODELS, min_bonds: int = 8,
+            anchor: float | None = None):
+    """Fit all models for one date. ``anchor``: short rate in decimal (NBP reference), or None.
+
+    Returns (curve rows, per-bond residuals, flags).
+    """
     bonds, flags = build_bonds(trade, rows, reference)
     if len(bonds) < min_bonds:
         return [dict(date=trade, model=m, n_bonds=len(bonds), status='too_few_bonds') for m in models], None, flags
@@ -186,13 +200,16 @@ def fit_day(trade: date, rows: pd.DataFrame, reference: pd.DataFrame, models=MOD
     for name, taus in models.items():
         base = dict(date=trade, model=name, n_bonds=len(bonds), max_maturity=bonds[-1].times[-1])
         try:
-            c = fit_curve(bonds, taus)
+            c = fit_curve(bonds, taus, anchor=anchor)
         except ValueError as e:
             out.append({**base, 'status': f'fit_failed: {e}'})
             continue
         t = residuals(bonds, c)
         r = {**base, 'status': 'ok', 'rmse_bp': float(np.sqrt(np.mean(t.residual_bp ** 2))),
              'long_rmse_bp': float(np.sqrt(np.mean(t.residual_bp[t.ttm > 5] ** 2))) if (t.ttm > 5).any() else np.nan}
+        r['anchor_pct'] = anchor * 100 if anchor is not None else np.nan
+        for k, t_ in SHORT.items():
+            r[f'zero_{k}'] = float(c.zero([t_])[0] * 100)
         for n in TENORS:
             r[f'zero_{n}y'] = float(c.zero([n])[0] * 100)
             r[f'par_{n}y'] = c.par(n) * 100
@@ -203,13 +220,22 @@ def fit_day(trade: date, rows: pd.DataFrame, reference: pd.DataFrame, models=MOD
     return out, resid, flags
 
 
-def build_curves(panel: pd.DataFrame, reference: pd.DataFrame, models=MODELS, log=None):
-    """Fit every date in panel. Returns (curves, residuals, flags) frames."""
+def build_curves(panel: pd.DataFrame, reference: pd.DataFrame, models=MODELS, log=None,
+                 anchor: pd.Series | None = None):
+    """Fit every date in panel. Returns (curves, residuals, flags) frames.
+
+    ``anchor``: NBP reference-rate decisions (effective date -> percent, ``nbp.load``); the
+    rate in force on each trade date anchors that day's short end. None fits without it.
+    """
     ref = reference.set_index('isin') if 'isin' in reference.columns else reference
     ref = ref.assign(maturity=pd.to_datetime(ref.maturity).dt.date)
     curves, resid, flags = [], [], []
     for d, g in panel.groupby('date'):
-        rows, r, f = fit_day(d.date(), g, ref, models)
+        a = None
+        if anchor is not None:
+            past = anchor[anchor.index <= d]
+            a = float(past.iloc[-1]) / 100 if len(past) else None
+        rows, r, f = fit_day(d.date(), g, ref, models, anchor=a)
         curves += rows
         flags += f
         if r is not None:
