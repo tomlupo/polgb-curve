@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 from polgb_curve import floaters
+from polgb_curve.bonds import schedule, series_maturity, years
 from polgb_curve.calendar import settlement_date
 from polgb_curve.engine import Curve
 
@@ -20,10 +21,10 @@ def _curves(start='2025-06-02', end='2026-03-31'):
 
 def _fair_clean(series: str, trade: date, dm: float) -> float:
     """The module's own pricing, with an unchanged curve: a WZ coupon reset at the period start."""
-    mat = floaters._maturity(series)
+    mat = series_maturity(series)
     settle = settlement_date(trade)
-    _, pays = floaters._schedule(mat, settle)
-    t = np.array([(x - settle).days / 365.25 for x in pays])
+    _, pays = schedule(mat, settle, months=6)
+    t = np.array([years(settle, x) for x in pays])
     D = CURVE.discount(t)
     c = floaters._simple(CURVE, 0.5 if series.startswith('WZ') else 0.25)
     return 100 * (1 + c * 0.5) * D[0] - 100 * c * (0.5 - t[0]) - 100 * dm * float(np.full(len(t), 0.5) @ D)
@@ -54,3 +55,14 @@ def test_index_ignores_bonds_entering_and_leaving():
     assert idx.diff().iloc[1] == pytest.approx(0.001)   # A and C both +1bp; B's entry moves nothing
     assert idx.diff().iloc[2] == pytest.approx(0.001)
     assert idx.diff().iloc[3] == pytest.approx(0.0)     # only B is priced on both days: carried
+
+
+def test_a_later_window_joins_the_stored_level():
+    d = pd.bdate_range('2026-01-05', periods=5)
+    window = pd.Series([0.50, 0.51, 0.52, 0.53, 0.54], index=d)
+    stored = pd.Series([1.24, 1.25], index=d[:2])
+    joined = floaters.continue_index(window, stored, d[2])
+    assert joined.tolist() == pytest.approx([1.26, 1.27, 1.28]) and joined.index[0] == d[2]
+    assert floaters.continue_index(window, None, d[3]).tolist() == [0.53, 0.54]
+    far = pd.Series([1.0], index=pd.DatetimeIndex(['2025-01-06']))
+    assert floaters.continue_index(window, far, d[2]).empty  # joining would break the chain

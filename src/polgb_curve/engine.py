@@ -16,8 +16,8 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import least_squares
 
-from .calendar import following, settlement_date
-from .reference import NOMINAL, price_from_ytm, regular_accrued, schedule
+from .bonds import NOMINAL, YEAR, cashflows, price_from_ytm, regular_accrued, schedule, yield_value
+from .calendar import settlement_date
 
 MODELS = {'NSS': (1.0, 4.0), 'NS': (2.0,)}
 TENORS = (1, 2, 3, 5, 7, 10)
@@ -48,12 +48,8 @@ class Bond:
 
     @property
     def dv01(self):
-        def pv(y):
-            if len(self.times) == 1 and self.times[0] <= 1:
-                basis = 366 if self.maturity.year % 4 == 0 else 365
-                return self.amounts[0] / (1 + y * (self.payment_dates[0] - self.settlement).days / basis)
-            return float(np.sum(self.amounts * (1 + y) ** (-self.times)))
-        return (pv(self.quoted_ytm - 1e-4) - pv(self.quoted_ytm + 1e-4)) / 2
+        lo, hi = (yield_value(self.amounts, self.times * YEAR, self.maturity, self.quoted_ytm + s) for s in (-1e-4, 1e-4))
+        return (lo - hi) / 2
 
     @property
     def price_scale(self):
@@ -75,27 +71,28 @@ def build_bonds(trade: date, rows: pd.DataFrame, reference: pd.DataFrame, tolera
         if r.isin not in reference.index:
             flags.append(dict(date=trade, series=r.series, flag='no_reference'))
             continue
-        c, mat = float(reference.at[r.isin, 'coupon_pct']), reference.at[r.isin, 'maturity']
+        c, mat = reference.at[r.isin, 'coupon_pct'], reference.at[r.isin, 'maturity']
+        if pd.isna(c) or pd.isna(mat):  # a reference row without terms is no reference
+            flags.append(dict(date=trade, series=r.series, flag='no_reference'))
+            continue
+        c = float(c)
         if (mat - s).days < 30:
             continue
-        _, dates = schedule(mat, s)
         y = r.ytm_pct / 100
         implied = price_from_ytm(c, mat, s, y) - r.fix_price
-        acc = regular_accrued(c, mat, s) if c else 0.0
+        acc = regular_accrued(c, mat, s)
         flag = 'ok'
         if abs(implied - acc) > tolerance:
-            ex = implied - c * (1 + y) ** -((dates[0] - s).days / 365)
+            ex = implied - c * (1 + y) ** (-(schedule(mat, s)[1][0] - s).days / YEAR)
             if c and abs(ex - (acc - c)) <= tolerance:
-                flag, acc, dates = 'ex_coupon', acc - c, dates[1:]
+                flag, acc = 'ex_coupon', acc - c
             else:
                 flags.append(dict(date=trade, series=r.series, flag='convention_mismatch', gap=implied - acc))
                 continue
-        pay = [following(d) for d in dates]
-        amounts = np.full(len(pay), c)
-        amounts[-1] += 100
+        pay, times, amounts = cashflows(c, mat, s, ex_coupon=flag == 'ex_coupon')
         bid = r.bid_price if np.isfinite(r.bid_price) else r.fix_price
         ask = r.ask_price if np.isfinite(r.ask_price) else r.fix_price
-        bonds.append(Bond(r.series, r.isin, mat, s, pay, np.array([(d - s).days / 365 for d in pay]), amounts,
+        bonds.append(Bond(r.series, r.isin, mat, s, pay, times, amounts,
                           r.fix_price, acc, min(bid, r.fix_price), max(ask, r.fix_price), y, flag))
         if flag != 'ok':
             flags.append(dict(date=trade, series=r.series, flag=flag))
@@ -214,6 +211,7 @@ def fit_day(trade: date, rows: pd.DataFrame, reference: pd.DataFrame, models=MOD
             r[f'zero_{n}y'] = float(c.zero([n])[0] * 100)
             r[f'par_{n}y'] = c.par(n) * 100
         r.update({f'beta{i}': float(b) for i, b in enumerate(c.beta)})
+        r.update({f'tau{i}': float(t_) for i, t_ in enumerate(c.taus)})
         out.append(r)
         if name == 'NSS':
             resid = t.assign(date=trade)

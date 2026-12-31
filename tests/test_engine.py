@@ -4,9 +4,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from polgb_curve.bonds import price_from_ytm, regular_accrued, schedule
 from polgb_curve.calendar import settlement_date
 from polgb_curve.engine import Curve, build_bonds, fit_curve, fit_day
-from polgb_curve.reference import price_from_ytm, regular_accrued, schedule
 
 TRUE = Curve(np.array([0.06, -0.02, 0.01, -0.005]), (1.0, 4.0))
 TRADE = date(2026, 12, 11)
@@ -16,10 +16,10 @@ BONDS = [('OK', 0.0, date(2027, 7, 25)), ('PS', 3.75, date(2028, 5, 25)), ('OK',
          ('DS', 5.25, date(2036, 4, 25))]
 
 
-def _market():
+def _market(trade=TRADE):
     """Fixing rows priced exactly off TRUE, with the BondSpot yield solved from that price."""
     from scipy.optimize import brentq
-    s = settlement_date(TRADE)
+    s = settlement_date(trade)
     rows, ref = [], []
     for k, (kind, c, mat) in enumerate(BONDS):
         _, dates = schedule(mat, s)
@@ -61,3 +61,12 @@ def test_mismatched_reference_is_flagged_not_fitted():
     bonds, flags = build_bonds(TRADE, rows, ref)
     assert len(bonds) == len(BONDS) - 1
     assert flags[0]['flag'] == 'convention_mismatch'
+
+
+@pytest.mark.parametrize('column', ['coupon_pct', 'maturity'])
+def test_a_bond_without_terms_is_left_out_and_flagged(column):
+    rows, ref = _market()
+    ref[column] = ref[column].astype(object)
+    ref.loc[ref.index[3], column] = None
+    bonds, flags = build_bonds(TRADE, rows, ref)
+    assert len(bonds) == len(BONDS) - 1 and flags[0]['flag'] == 'no_reference'

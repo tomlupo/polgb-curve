@@ -43,7 +43,8 @@ pip install git+https://github.com/tomlupo/polgb-curve
 polgb-curve fetch                 # full history, about 5,700 pages at 1 req/s; resumable
 polgb-curve reference             # OpenFIGI + inference check -> polgb-data/reference.csv
 polgb-curve build                 # -> polgb-data/curves/{curves,residuals,flags}.csv
-polgb-curve daily                 # refetch the last 10 days, refit, merge into curves.csv
+polgb-curve daily                 # refetch the newest days, refit, merge into curves.csv
+polgb-curve series                # print saved yields as CSV (--start --end --tenors --kind)
 polgb-curve compare               # optional: check against YieldCartography (see below)
 polgb-curve factors               # daily key-rate return factors + zero return decomposition
 polgb-curve vols                  # realised normal vols of the zero curve
@@ -55,21 +56,63 @@ polgb-curve tbsp                  # TBSP family portfolios, replicas, key-rate d
 pseudo-observation, 25 bp ≈ one half-spread price miss). It is off by default: when the
 market prices cuts, short bills sit well below the reference rate and the anchor fights them.
 
-All files go under `--data` (default `./polgb-data`). From Python:
+All files go under `--data` (default `./polgb-data`).
+
+## Use it from another project
+
+Pin a tag, then talk to one object, `PolishCurve`: a directory that fetches, fits and answers.
+
+```bash
+pip install "polgb-curve @ git+https://github.com/tomlupo/polgb-curve@v0.4.0"
+```
+
+**The package keeps the history** (the simplest way):
 
 ```python
-from pathlib import Path
-from polgb_curve import load_panel, build_reference, build_curves
+from polgb_curve import PolishCurve
 
-data = Path('polgb-data')
-panel = load_panel(data)
-curves, residuals, flags = build_curves(panel, build_reference(panel, data))
+pl = PolishCurve('polgb-data')
+pl.update()                          # run daily: fetch what is missing, fit, save
+h = pl.history()                     # every saved curve
+h.par([2, 5, 10])                    # date x tenor, percent
+h.on('2026-12-11').zero([0.5, 7.5])  # one day's Curve, decimal: zero, discount, forward, par
 ```
+
+The first time, `pl.update(start='2004-11-26')` builds everything (about 5,700 pages at 1 req/s).
+
+**Your project has its own store**: ask for a span. Only the download cache is written.
+
+```python
+pl.fetch(start, end)                 # days are inclusive
+pl.series(start, end, tenors=(2, 5, 10), floater=True, continue_from=stored_margin)
+# date | 2Y | 5Y | 10Y | floater_margin      (percent)
+```
+
+`continue_from` takes the `floater_margin` levels you stored before, so the chained index joins
+them; the column is NaN when they share no day before `start`.
+
+**Not Python**: `polgb-curve series --start 2026-01-01 --tenors 2,5,10` prints the saved yields as CSV.
+
+What you can rely on:
+
+- a day BondSpot has not published yet, or answers with a wrong page, is absent, never wrong, and
+  is asked for again next time;
+- a new bond OpenFIGI does not know yet is priced from terms inferred from its own quotes, or
+  left out and flagged `no_reference` until there are three of them; it never stops the curve;
+- a network failure or a site that serves only wrong pages raises.
+
+In tests, pass `FixingArchive(data, fetch=...)` and `BondReference(data, lookup=...)` to stay off
+the network. The words used here are defined in [GLOSSARY.md](GLOSSARY.md).
+
+Upgrading from 0.3: `sync` / `load_panel` are now `PolishCurve.fetch` and `FixingArchive.panel`,
+`build_reference` + `build_curves` are `PolishCurve.fit`, and a curves table is a `CurveHistory`.
+The data directory is unchanged.
 
 ## Output columns (`curves.csv`)
 
 `date, model (NSS|NS), n_bonds, max_maturity, status, rmse_bp, long_rmse_bp,
-zero_{1,2,3,5,7,10}y, par_{1,2,3,5,7,10}y, beta0..beta3` — rates in percent.
+zero_{1,2,3,5,7,10}y, par_{1,2,3,5,7,10}y, beta0..beta3, tau0, tau1` — rates in percent, betas
+decimal. Read it with `CurveHistory.read`, not by column.
 
 ## Analytics
 
