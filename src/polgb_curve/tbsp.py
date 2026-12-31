@@ -23,10 +23,11 @@ from urllib.request import Request, urlopen
 import numpy as np
 import pandas as pd
 
+from .bonds import cashflows, regular_accrued, schedule
 from .bondspot import HEADERS
 from .calendar import following, settlement_date
 from .engine import Curve
-from .reference import regular_accrued, schedule
+from .history import CurveHistory
 
 BONDSPOT = 'https://www.bondspot.pl/tbsp_index_portfel'
 GPWB = 'https://gpwbenchmark.pl/'
@@ -155,7 +156,7 @@ def portfolios(data: Path, refresh: bool = False, log=print) -> pd.DataFrame:
 
 def _dirty(clean: float, coupon: float, mat: date, trade: date) -> float:
     s = settlement_date(trade)
-    return clean + (regular_accrued(coupon, mat, s) if coupon else 0.0)
+    return clean + regular_accrued(coupon, mat, s)
 
 
 def replicate(panel: pd.DataFrame, reference: pd.DataFrame, ports: pd.DataFrame, index: str = 'TBSP.Index') -> pd.DataFrame:
@@ -206,20 +207,20 @@ def replicate(panel: pd.DataFrame, reference: pd.DataFrame, ports: pd.DataFrame,
     return pd.DataFrame(out)
 
 
-def key_rate_durations(cashflows: list[tuple[np.ndarray, np.ndarray]], weights: np.ndarray, curve: Curve,
+def key_rate_durations(flows: list[tuple[np.ndarray, np.ndarray]], weights: np.ndarray, curve: Curve,
                        keys=(1, 2, 3, 5, 7, 10), bump_bp: float = 1.0) -> pd.Series:
     """Key-rate durations (years) of a portfolio of cash-flow streams on ``curve``.
 
     Each key tenor's zero rate is bumped by a triangular shape peaking at that tenor and
     reaching zero at the neighbouring keys (flat beyond the ends), so the KRDs sum to the
-    portfolio's effective duration to a parallel zero shift. ``cashflows``: per holding,
+    portfolio's effective duration to a parallel zero shift. ``flows``: per holding,
     (times in years, amounts); ``weights``: holding sizes.
     """
     keys = np.asarray(keys, float)
 
     def pv(shift_fn):
         tot = 0.0
-        for (t, a), w in zip(cashflows, weights):
+        for (t, a), w in zip(flows, weights):
             tot += w * float(a @ np.exp(-t * (curve.zero(t) + shift_fn(t))))
         return tot
 
@@ -245,9 +246,21 @@ def portfolio_cashflows(holdings: pd.Series, reference: pd.DataFrame, trade: dat
         c, mat = float(ref.at[isin, 'coupon_pct']), pd.Timestamp(ref.at[isin, 'maturity']).date()
         if mat <= s:
             continue
-        pay = [following(d) for d in schedule(mat, s)[1]]
-        a = np.full(len(pay), c)
-        a[-1] += 100
-        flows.append((np.array([(d - s).days / 365 for d in pay]), a))
+        flows.append(cashflows(c, mat, s)[1:])
         w.append(n)
     return flows, np.asarray(w, float)
+
+
+def monthly_key_rate_durations(ports: pd.DataFrame, reference: pd.DataFrame, curves: CurveHistory | pd.DataFrame,
+                               index: str = 'TBSP.Index') -> pd.DataFrame:
+    """Key-rate durations of ``index``'s portfolio in force on each month's last fitted date."""
+    p = ports[ports['index'] == index]
+    rows = []
+    for d, curve in CurveHistory.of(curves).month_ends().items():
+        eff = p.effective[p.effective <= d]
+        if eff.empty:
+            continue
+        flows, w = portfolio_cashflows(p[p.effective == eff.max()].set_index('isin').n_bonds, reference, d.date())
+        if flows:
+            rows.append({'index': index, 'date': d, **key_rate_durations(flows, w, curve).to_dict()})
+    return pd.DataFrame(rows)

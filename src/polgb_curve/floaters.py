@@ -23,74 +23,53 @@ Maturity: the 25th of the series' month and year (the WZ convention), unless a r
 """
 from __future__ import annotations
 
-from datetime import date
-
 import numpy as np
 import pandas as pd
 
+from .bonds import FLOATER, schedule, series_maturity, years
 from .calendar import settlement_date
-from .returns import curves_by_date
-
-FLOATER = r'^(WZ|NZ)\d{4}$'
-
-
-def _maturity(series: str) -> date:
-    return date(2000 + int(series[4:6]), int(series[2:4]), 25)
-
-
-def _add_months(d: date, months: int) -> date:
-    m = d.month - 1 + months
-    return date(d.year + m // 12, m % 12 + 1, min(d.day, 28))
-
-
-def _schedule(mat: date, settle: date) -> tuple[date, list[date]]:
-    """(start of the running period, remaining coupon dates)."""
-    dates = [mat]
-    while dates[-1] > settle:
-        dates.append(_add_months(dates[-1], -6))
-    return dates[-1], sorted(d for d in dates if d > settle)
+from .history import CurveHistory
 
 
 def _simple(c, t: float) -> float:
     return float((1 / c.discount(t)[0] - 1) / t)
 
 
-def discount_margins(panel: pd.DataFrame, curves: pd.DataFrame, model: str = 'NSS',
+def discount_margins(panel: pd.DataFrame, curves: CurveHistory | pd.DataFrame, model: str = 'NSS',
                      reference: pd.DataFrame | None = None, min_years: float = 1.0,
                      max_years: float = 11.0) -> pd.DataFrame:
     """``date x series`` discount margins (decimal) of the WZ / NZ floaters in a fixing panel.
 
     ``panel``: :func:`polgb_curve.bondspot.load_panel` rows; ``curves``: the engine's curves table
-    covering those dates (and, for WZ, the period starts before them). Bonds with less than
-    ``min_years`` or more than ``max_years`` to maturity are left out.
+    covering those dates (and, for WZ, the period starts before them). Bonds with
+    ``min_years`` or less, or more than ``max_years``, to maturity are left out.
     """
-    cs = curves_by_date(curves, model)
-    if cs.empty:
+    history = CurveHistory.of(curves, model)
+    if not len(history):
         return pd.DataFrame()
     mats = {}
     if reference is not None and {'isin', 'maturity'} <= set(reference.columns):
         mats = dict(zip(reference['isin'], pd.to_datetime(reference['maturity']).dt.date))
-    p = panel[panel['series'].str.match(FLOATER) & panel['fix_price'].notna()]
+    p = panel[panel['series'].str.fullmatch(FLOATER) & panel['fix_price'].notna()]
     out = {}
     for row in p.itertuples(index=False):
         d = pd.Timestamp(row.date)
-        if d not in cs.index:
+        cv = history.on(d)
+        if cv is None:
             continue
-        cv = cs[d]
-        mat = mats.get(row.isin) or _maturity(row.series)
+        mat = mats.get(row.isin) or series_maturity(row.series)
         settle = settlement_date(d.date())
-        T = (mat - settle).days / 365.25
-        if not (min_years <= T <= max_years):
+        if not (min_years < years(settle, mat) <= max_years):
             continue
-        start, pays = _schedule(mat, settle)
-        t = np.array([(x - settle).days / 365.25 for x in pays])
+        start, pays = schedule(mat, settle, months=6)
+        t = np.array([years(settle, x) for x in pays])
         tau = np.full(len(t), 0.5)
         elapsed = 0.5 - t[0]
         if row.series.startswith('WZ'):
-            i = cs.index.searchsorted(pd.Timestamp(start), side='right') - 1
-            if i < 0:
+            reset = history.asof(start)
+            if reset is None:
                 continue
-            c = _simple(cs.iloc[i], 0.5)
+            c = _simple(reset, 0.5)
         else:
             c = _simple(cv, 0.25)
         D = cv.discount(t)
@@ -109,9 +88,26 @@ def dm_index(dm: pd.DataFrame, min_bonds: int = 2) -> pd.Series:
     change of the bonds priced on both days, so a bond entering or leaving moves nothing. Starts at
     the first day's mean margin; a day with fewer than ``min_bonds`` common bonds carries the level."""
     if dm.empty:
-        return pd.Series(dtype=float, name='floater_dm')
+        return pd.Series(dtype=float, name='floater_dm', index=pd.DatetimeIndex([]))
     chg = dm.diff()
     n = chg.notna().sum(axis=1)
     step = chg.mean(axis=1, skipna=True).where(n >= min_bonds, 0.0).fillna(0.0)
     step.iloc[0] = dm.iloc[0].mean()
     return step.cumsum().rename('floater_dm')
+
+
+def continue_index(index: pd.Series, stored: pd.Series | None, start) -> pd.Series:
+    """``index`` from ``start`` on, on the scale of the levels ``stored`` before.
+
+    A chained index has an arbitrary origin, so a window computed later is shifted to equal the
+    stored level on the newest day before ``start`` that both have. With nothing stored it keeps
+    its own origin. Empty when there is no common day: joining would break the chain.
+    """
+    index, start = index.dropna(), pd.Timestamp(start)
+    if stored is None or not len(stored := stored.dropna()):
+        return index[index.index >= start]
+    common = index.index[index.index < start].intersection(stored.index)
+    if common.empty:
+        return index.iloc[:0]
+    day = common.max()
+    return (index + (stored.loc[day] - index.loc[day]))[index.index >= start]

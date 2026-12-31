@@ -1,6 +1,6 @@
 [project]
 name = "polgb-curve"
-version = "0.3.0"
+version = "0.4.0"
 description = "Polish government bond yield curve: BondSpot fixing fetchers and a price-fitted Nelson-Siegel-Svensson engine"
 readme = "README.md"
 license = "MIT"

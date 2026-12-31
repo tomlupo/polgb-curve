@@ -52,3 +52,10 @@ def rate_on(decisions: pd.Series, day) -> float:
     """The reference rate in force on ``day``, in percent (NaN before the first decision)."""
     s = decisions[decisions.index <= pd.Timestamp(day)]
     return float(s.iloc[-1]) if len(s) else float('nan')
+
+
+def decisions(data: Path) -> pd.Series:
+    """:func:`load`, downloading the history first when it is not cached."""
+    if not (Path(data) / 'nbp_reference_rate.csv').exists():
+        fetch(data)
+    return load(data)

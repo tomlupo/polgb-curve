@@ -13,6 +13,7 @@ from urllib.request import Request, urlopen
 import pandas as pd
 
 from .bondspot import HEADERS
+from .history import CurveHistory
 
 URL = 'https://yieldcartography.com/data/yields.json?v=7'
 TENORS = {'y1': 1, 'y2': 2, 'y5': 5, 'y10': 10}
@@ -42,7 +43,7 @@ def load(data: Path) -> pd.DataFrame:
     return daily(json.loads((Path(data) / 'yieldcartography.json').read_text(encoding='utf-8')))
 
 
-def compare(curves: pd.DataFrame, yc: pd.DataFrame, model: str = 'NSS') -> tuple[pd.DataFrame, pd.DataFrame]:
+def compare(curves: CurveHistory | pd.DataFrame, yc: pd.DataFrame, model: str = 'NSS') -> tuple[pd.DataFrame, pd.DataFrame]:
     """Our zero rates against YieldCartography's, per tenor.
 
     Returns ``(daily, summary)``. ``daily`` has, per date and tenor, both levels, the gap and
@@ -51,15 +52,10 @@ def compare(curves: pd.DataFrame, yc: pd.DataFrame, model: str = 'NSS') -> tuple
     Levels differ by construction (different bond sets, weights and compounding), so the
     change statistics are the meaningful check.
     """
-    ours = curves[(curves.model == model) & (curves.status == 'ok')].copy()
-    ours['date'] = pd.to_datetime(ours['date'])
-    ours = ours.set_index('date').sort_index()
+    ours = CurveHistory.of(curves, model).zero(yc.columns)
     rows, summary = [], []
     for t in yc.columns:
-        col = f'zero_{t}y'
-        if col not in ours:
-            continue
-        pair = pd.concat({'ours': ours[col], 'yc': yc[t]}, axis=1).dropna()
+        pair = pd.concat({'ours': ours[t], 'yc': yc[t]}, axis=1).dropna()
         if pair.empty:
             continue
         d = pair.diff() * 100
